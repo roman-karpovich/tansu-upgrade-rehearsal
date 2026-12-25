@@ -5,9 +5,17 @@
 //! on the capture, offline. The capture holds profile data of voters: it stays
 //! out of Git.
 
+use std::rc::Rc;
+
 use kanatoko::soroban_sdk::{
     Address, Bytes, BytesN, Env, Executable, IntoVal, Map, String, Symbol, TryFromVal, U256, Val,
-    Vec, contracttype, testutils::Ledger as _, vec, xdr::ScVal,
+    Vec, contracttype,
+    testutils::{
+        Address as _, Ledger as _,
+        cost_estimate::{InvocationResourceLimits, NetworkInvocationResourceLimits as _},
+    },
+    vec,
+    xdr::{ContractDataDurability, LedgerEntryData, LedgerKey, LedgerKeyContractData, ScVal},
 };
 use kanatoko::{ScenarioFork, mainnet};
 use tansu_upgrade_rehearsal::{Reads, TANSU, differences, project_key, tansu_reads, voters};
@@ -67,7 +75,8 @@ fn advance(env: &Env, seconds: u64) {
         .set_sequence_number(env.ledger().sequence() + (seconds / 5) as u32);
 }
 
-/// An anonymous ballot of `WEIGHT` for `choice` (0 approve, 1 reject).
+/// An anonymous ballot of `WEIGHT` for `choice` (0 approve, 1 reject), as long
+/// as those of the dApp: it encrypts each value with RSA-2048, in base64.
 fn ballot(fork: &ScenarioFork, key: &Bytes, voter: &Address, choice: u32) -> Vote {
     let env = fork.env();
     let tansu = fork.contract(TANSU);
@@ -75,7 +84,7 @@ fn ballot(fork: &ScenarioFork, key: &Bytes, voter: &Address, choice: u32) -> Vot
     votes.set(choice, 1);
     let seed = U256::from_u32(env, 7);
     let seeds = vec![env, seed.clone(), seed.clone(), seed];
-    let hidden = String::from_str(env, "hidden");
+    let hidden = String::from_str(env, &"A".repeat(344));
     let hidden = vec![env, hidden.clone(), hidden.clone(), hidden];
     Vote::AnonymousVote(AnonymousVote {
         address: voter.clone(),
@@ -150,6 +159,68 @@ fn execute(
     .map_err(|failure| format!("{:?}", failure.kind))
 }
 
+/// Copy the ballot `voter` cast on an open vote under made-up addresses,
+/// straight into the local ledger. Returns the `count` voters.
+fn copy_ballot(
+    fork: &ScenarioFork,
+    key: &Bytes,
+    id: u32,
+    voter: &Address,
+    count: u32,
+) -> Vec<Address> {
+    let env = fork.env();
+    let ballot_key = |voter: &Address| {
+        let key: Val = (Symbol::new(env, "Vote"), key.clone(), id, voter.clone()).into_val(env);
+        LedgerKeyContractData {
+            contract: (&fork.contract(TANSU)).into(),
+            key: ScVal::try_from_val(env, &key).unwrap(),
+            durability: ContractDataDurability::Temporary,
+        }
+    };
+    let cast = Rc::new(LedgerKey::ContractData(ballot_key(voter)));
+    let (entry, live_until) = env.host().get_ledger_entry(&cast).unwrap().unwrap();
+    let mut voters = vec![env, voter.clone()];
+    while voters.len() < count {
+        let voter = Address::generate(env);
+        let copy_key = ballot_key(&voter);
+        let mut copy = (*entry).clone();
+        let LedgerEntryData::ContractData(data) = &mut copy.data else {
+            panic!("a ballot is contract data")
+        };
+        data.key = copy_key.key.clone();
+        let copy_key = Rc::new(LedgerKey::ContractData(copy_key));
+        env.host()
+            .add_ledger_entry(&copy_key, &Rc::new(copy), live_until)
+            .unwrap();
+        voters.push_back(voter);
+    }
+    voters
+}
+
+fn set_voters(fork: &ScenarioFork, key: &Bytes, id: u32, voters: &Vec<Address>) {
+    let env = fork.env();
+    env.as_contract(&fork.contract(TANSU), || {
+        env.storage()
+            .persistent()
+            .set(&(Symbol::new(env, "Voters"), key.clone(), id), voters);
+    });
+}
+
+/// The instructions `proof` takes on the ballots of `voters`, which approve.
+fn proof_instructions(fork: &ScenarioFork, key: &Bytes, id: u32, voters: &Vec<Address>) -> i64 {
+    let env = fork.env();
+    let tansu = fork.contract(TANSU);
+    set_voters(fork, key, id, voters);
+    let proposal = call::<Val>(fork, &tansu, "get_proposal", (key.clone(), id));
+    let weight = voters.len() * WEIGHT;
+    let tallies = vec![env, u128::from(weight), 0, 0];
+    let seed = U256::from_u32(env, weight * 7);
+    let seeds = vec![env, seed.clone(), seed.clone(), seed];
+    let args = (key.clone(), proposal, tallies, seeds);
+    assert!(call::<bool>(fork, &tansu, "proof", args));
+    env.cost_estimate().resources().instructions
+}
+
 /// The reads as they are without `vote_data.token_contract`, which v5 dropped.
 fn without_token_contract(reads: &Reads) -> Reads {
     fn strip(value: &ScVal) -> ScVal {
@@ -218,12 +289,17 @@ fn mainnet_state_survives_the_upgrade() {
     runner
         .run(|fork| {
             let env = fork.env();
-            env.cost_estimate().disable_resource_limits();
+            let limits = InvocationResourceLimits::mainnet();
+            env.cost_estimate().enforce_resource_limits(limits.clone());
             fork.mock_all_auths();
             let tansu = fork.contract(TANSU);
             let key = project_key(env, PROJECT);
             let ends_at = env.ledger().timestamp() + 7 * DAY;
             println!("Mainnet state of ledger {}", env.ledger().sequence());
+            println!(
+                "Mainnet limits are on: {} instructions and {} bytes of memory for each call, and those on entries and events",
+                limits.instructions, limits.mem_bytes
+            );
             let version = call::<u32>(fork, &tansu, "version", ());
             if version != 4 {
                 println!("Mainnet runs version {version}, this rehearsal starts from 4");
@@ -365,6 +441,33 @@ fn mainnet_state_survives_the_upgrade() {
                 "vote",
                 (voter, key.clone(), first, vote, None::<String>),
             );
+
+            // How many ballots `proof` can sum: the only calls made without
+            // the limits, to see by how much they pass or miss
+            let voted = tansu_upgrade_rehearsal::voters(env, &tansu, &key, first);
+            env.cost_estimate().disable_resource_limits();
+            let (mut fits, mut over) = (1, 64);
+            let many = copy_ballot(fork, &key, first, &voters[0], over);
+            let proof = |count| proof_instructions(fork, &key, first, &many.slice(..count));
+            assert!(proof(fits) <= limits.instructions);
+            assert!(proof(over) > limits.instructions);
+            while over - fits > 1 {
+                let count = (fits + over) / 2;
+                if proof(count) <= limits.instructions {
+                    fits = count;
+                } else {
+                    over = count;
+                }
+            }
+            for (count, side) in [(fits, "within"), (over, "over")] {
+                println!(
+                    "Proof of {count} ballots: {} instructions, {side} the limit of {}",
+                    proof(count),
+                    limits.instructions
+                );
+            }
+            env.cost_estimate().enforce_resource_limits(limits);
+            set_voters(fork, &key, first, &voted);
 
             // No maintainer holds a ballot on it: it executes after its end
             assert_eq!(

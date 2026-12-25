@@ -12,7 +12,7 @@ Everything after the capture runs locally: nothing is sent to the network.
 
 ## Result
 
-Measured on 25 December 2026, on the state of ledger 66174160. A later run captures
+Measured on 25 December 2026, on the state of ledger 66180583. A later run captures
 later state, and its counts can differ.
 
 | | |
@@ -24,6 +24,7 @@ later state, and its counts can differ.
 | Changed | 31 |
 | Changed for another reason than the one below | 0 |
 | Votes opened before the upgrade and executed after it | 2 of 2 |
+| Resource limits | mainnet's, on for every call but the `proof` measurement below |
 
 **Why 31 reads changed.** Version 5 drops the field `token_contract` from
 `vote_data` ([`3322939`](https://github.com/Consulting-Manao/tansu/commit/3322939)).
@@ -61,6 +62,31 @@ For an upgrade, the release steps ask for
 "[no active proposal that the new code could not finish](https://github.com/Consulting-Manao/tansu/blob/73e6fea598b312a7553de0e211ec656c6914f39f/docs/operations.md?plain=1#L180)". The documents at
 this commit do not mention early execution of votes opened before the upgrade.
 
+## How many ballots `proof` can sum
+
+`proof` checks the tallies of an anonymous vote against its ballots, one by one. It is
+a read, and a simulation allows it the 400 million instructions of a transaction.
+
+| Ballots | Instructions on version 5 | |
+| --- | --- | --- |
+| 30 | 394.5 million | within the limit |
+| 31 | 406.8 million | over it |
+
+The document on operations says that
+"[`proof` passes that limit at about 37 anonymous ballots, so the dApp checks the tally in the browser instead](https://github.com/Consulting-Manao/tansu/blob/73e6fea598b312a7553de0e211ec656c6914f39f/docs/operations.md?plain=1#L508-L509)".
+That sentence dates from 7 November 2026. On 23 November mainnet moved to protocol 30,
+which raised the price of the main operation in `proof`, a BLS12-381 G1 multiplication,
+from 2,458,985 to 3,110,211 instructions. Recalculated with the prices of protocol 29,
+the same calls fit up to 36 ballots and pass the limit at 37.
+
+The dApp does not call `proof`, and `execute` does not sum the ballots.
+
+The test casts one ballot on a vote in `stellarpgq4` and copies it under made-up
+addresses in the local state. Each ballot has a weight of 5,000,000, three commitments
+and six encrypted strings of 344 characters, the length the dApp's RSA-2048 encryption
+gives. The strings are filler, which `proof` does not read. These calls run with the
+limits off, to show by how much they pass or miss.
+
 ## Run it
 
 You need Rust through [rustup](https://rustup.rs), `make`, and the
@@ -76,13 +102,16 @@ several minutes: it took about five here. If it keeps failing, set `MAINNET_RPC_
 to another RPC. The run ends with:
 
 ```text
-Mainnet state of ledger 66174160
+Mainnet state of ledger 66180583
+Mainnet limits are on: 400000000 instructions and 41943040 bytes of memory for each call, and those on entries and events
 Opened votes 24 and 25 on version 4
 Vote 25 on version 4, 6 days before its end: Err("Contract(401)")
 Read 11 projects and 27 votes
 Upgraded to version 5: 241 reads compared, 31 changed, 0 of them unexpected
 Vote 25 on version 5, 6 days before its end: Ok("Approved")
 A member votes on it after that: Contract(402)
+Proof of 30 ballots: 394492923 instructions, within the limit of 400000000
+Proof of 31 ballots: 406816443 instructions, over the limit of 400000000
 Vote 24 on version 5, after its end: Ok("Approved")
 ```
 
@@ -112,7 +141,9 @@ the 241 reads change.
 ## What it does not show
 
 - Signatures: every authorization is mocked.
-- Fees and resource limits: the limits are off.
+- Fees, the size of transactions, and the upload of the new WASM. The limits are the
+  ones the Soroban SDK has for mainnet. They matched the network's settings on 25
+  December 2026.
 - Restoring archived entries: they read as if they were live.
 - Tansu's release build: the WASM is built locally, not in its release image.
 - The dApp, or votes encrypted by it: the ballots here use fixed test values.
