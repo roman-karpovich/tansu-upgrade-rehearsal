@@ -74,10 +74,14 @@ a read, and a simulation allows it the 400 million instructions of a transaction
 
 The document on operations says that
 "[`proof` passes that limit at about 37 anonymous ballots, so the dApp checks the tally in the browser instead](https://github.com/Consulting-Manao/tansu/blob/73e6fea598b312a7553de0e211ec656c6914f39f/docs/operations.md?plain=1#L508-L509)".
-That sentence dates from 7 November 2026. On 23 November mainnet moved to protocol 30,
-which raised the price of the main operation in `proof`, a BLS12-381 G1 multiplication,
-from 2,458,985 to 3,110,211 instructions. Recalculated with the prices of protocol 29,
-the same calls fit up to 36 ballots and pass the limit at 37.
+Most of the cost is a BLS12-381 G1 multiplication. A settings upgrade on 4 November
+2026 ([ledger 65305114](https://horizon.stellar.org/ledgers/65305114)) raised its price
+on mainnet from 2,458,985 to 3,110,211 instructions. Recalculated at the old price, the
+same calls fit up to 36 ballots and pass the limit at 37. The sentence was
+[added on 7 November](https://github.com/Consulting-Manao/tansu/commit/394d1b088635489e313efba72491aefdb1ef3ab8).
+The `soroban-env-host` in the lockfile of that commit,
+[29.0.1](https://github.com/Consulting-Manao/tansu/blob/394d1b088635489e313efba72491aefdb1ef3ab8/Cargo.lock#L1504-L1505),
+has [the old price](https://docs.rs/crate/soroban-env-host/29.0.1/source/src/budget.rs#562).
 
 The dApp does not call `proof`, and `execute` does not sum the ballots.
 
