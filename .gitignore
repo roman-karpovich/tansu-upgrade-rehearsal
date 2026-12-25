@@ -1,0 +1,6 @@
+/target
+/tansu
+/build
+/.kanatoko
+# The captured state holds profile data of members: never commit it
+/mainnet.json*

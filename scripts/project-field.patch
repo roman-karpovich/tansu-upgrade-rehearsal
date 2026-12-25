@@ -1,0 +1,24 @@
+diff --git a/contracts/tansu/src/contract_versioning.rs b/contracts/tansu/src/contract_versioning.rs
+index 09f9263..3033fd7 100644
+--- a/contracts/tansu/src/contract_versioning.rs
++++ b/contracts/tansu/src/contract_versioning.rs
+@@ -98,6 +98,7 @@ impl VersioningTrait for Tansu {
+             config: types::Config { url, ipfs },
+             maintainers: maintainers.clone(),
+             sub_projects: None,
++            created_at: env.ledger().timestamp(),
+         };
+         if !(4..=30).contains(&name.len()) {
+             panic_with_error!(&env, &errors::ContractErrors::InvalidProjectName);
+diff --git a/contracts/tansu/src/types.rs b/contracts/tansu/src/types.rs
+index eeb9e77..01903fe 100644
+--- a/contracts/tansu/src/types.rs
++++ b/contracts/tansu/src/types.rs
+@@ -255,6 +255,7 @@ pub struct Project {
+     pub config: Config,
+     pub maintainers: Vec<Address>,
+     pub sub_projects: Option<Vec<Bytes>>,
++    pub created_at: u64,
+ }
+ 
+ #[contracttype]
