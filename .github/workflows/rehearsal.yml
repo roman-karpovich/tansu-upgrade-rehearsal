@@ -37,7 +37,7 @@ jobs:
           make rehearse | tee rehearsal.log
           {
             echo '```'
-            grep -E '^(Mainnet|Opened|Read|Upgraded|Vote) ' rehearsal.log
+            grep -E '^(Mainnet|Opened|Read|Upgraded|Vote|A member) ' rehearsal.log
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 

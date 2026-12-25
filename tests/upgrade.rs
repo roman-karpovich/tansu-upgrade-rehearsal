@@ -15,7 +15,9 @@ use tansu_upgrade_rehearsal::{Reads, TANSU, differences, project_key, tansu_read
 const XLM: &str = "CAS3J7GYLGXMF6TDJBBYYSE3HQ6BBSMLNUQ34T6TZMYMW2EVH34XOWMA";
 const CID: &str = "bafybeihkoviema7g3gxyt6la7vd5ho32ictqbilu3wnlo3rs7ewhnp7lly";
 const DAY: u64 = 24 * 3600;
+/// Tansu's errors `ProposalVotingTime` and `ProposalActive`
 const PROPOSAL_VOTING_TIME: &str = "Contract(401)";
+const PROPOSAL_ACTIVE: &str = "Contract(402)";
 
 /// The project whose votes the rehearsal opens, and the weight of a voter in it.
 const PROJECT: &str = "stellarpgq4";
@@ -220,7 +222,7 @@ fn mainnet_state_survives_the_upgrade() {
             fork.mock_all_auths();
             let tansu = fork.contract(TANSU);
             let key = project_key(env, PROJECT);
-            let now = env.ledger().timestamp();
+            let ends_at = env.ledger().timestamp() + 7 * DAY;
             println!("Mainnet state of ledger {}", env.ledger().sequence());
             let version = call::<u32>(fork, &tansu, "version", ());
             if version != 4 {
@@ -229,8 +231,10 @@ fn mainnet_state_survives_the_upgrade() {
             }
             let (executor, proposers, voters) = cast(fork, &key);
 
-            // Two votes open on the deployed code, with one ballot each. A
-            // local account gives the proposers the XLM of the deposit.
+            // Two votes open on the deployed code. A member proposes the first
+            // and another member votes on it. A maintainer proposes the second
+            // and the other maintainer votes on it. A local account gives the
+            // proposers the XLM of the deposit.
             let xlm = fork.contract(XLM);
             let funder = fork.local_account("funder");
             fork.fund_local_account(&funder, 1_000 * 10_000_000);
@@ -253,7 +257,7 @@ fn mainnet_state_survives_the_upgrade() {
                         key.clone(),
                         String::from_str(env, "Rehearsal"),
                         cid.clone(),
-                        now + 7 * DAY,
+                        ends_at,
                         false,
                         None::<Vec<u32>>,
                         None::<Address>,
@@ -290,6 +294,14 @@ fn mainnet_state_survives_the_upgrade() {
             );
             advance(env, DAY);
 
+            // Both maintainers hold a ballot on the second vote, the proposer's
+            // automatic one included. No member voted. Version 4 waits for
+            // the end all the same.
+            let days_left = (ends_at - env.ledger().timestamp()) / DAY;
+            let on_v4 = execute(fork, &key, &executor, second, 1, 0);
+            println!("Vote {second} on version 4, {days_left} days before its end: {on_v4:?}");
+            assert_eq!(on_v4, Err(PROPOSAL_VOTING_TIME.into()));
+
             let before = tansu_reads(fork);
             call::<()>(fork, &tansu, "finalize_upgrade", (admin, true));
             assert_eq!(call::<u32>(fork, &tansu, "version", ()), 5);
@@ -320,6 +332,23 @@ fn mainnet_state_survives_the_upgrade() {
                 panic!("the new code reads the stored state differently");
             }
 
+            // The same call, at the same time and with the same ballots,
+            // executes the second vote on version 5. It is then closed to the
+            // members who did not vote.
+            let days_left = (ends_at - env.ledger().timestamp()) / DAY;
+            let on_v5 = execute(fork, &key, &executor, second, 1, 0);
+            println!("Vote {second} on version 5, {days_left} days before its end: {on_v5:?}");
+            assert_eq!(on_v5, Ok("Approved".into()));
+            let late = ballot(fork, &key, &voters[0], 1);
+            let late = fork.try_invoke::<()>(
+                &tansu,
+                "vote",
+                (voters[0].clone(), key.clone(), second, late, None::<String>),
+            );
+            let late = format!("{:?}", late.unwrap_err().kind);
+            println!("A member votes on it after that: {late}");
+            assert_eq!(late, PROPOSAL_ACTIVE);
+
             // The first vote takes another ballot on the new code, with the
             // argument version 5 added
             let voter = voters[1].clone();
@@ -337,19 +366,15 @@ fn mainnet_state_survives_the_upgrade() {
                 (voter, key.clone(), first, vote, None::<String>),
             );
 
-            // The first does not execute before its time, and both do after it
+            // No maintainer holds a ballot on it: it executes after its end
             assert_eq!(
                 execute(fork, &key, &executor, first, 2, 0),
                 Err(PROPOSAL_VOTING_TIME.into())
             );
             advance(env, 7 * DAY);
-            for (id, ballots) in [(first, 2), (second, 1)] {
-                let status = execute(fork, &key, &executor, id, ballots, 0);
-                println!(
-                    "Vote {id} executed after its end, ballots cast: {ballots}, result: {status:?}"
-                );
-                assert_eq!(status, Ok("Approved".into()));
-            }
+            let status = execute(fork, &key, &executor, first, 2, 0);
+            println!("Vote {first} on version 5, after its end: {status:?}");
+            assert_eq!(status, Ok("Approved".into()));
         })
         .unwrap();
 }

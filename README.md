@@ -12,7 +12,7 @@ Everything after the capture runs locally: nothing is sent to the network.
 
 ## Result
 
-Measured on 25 December 2026, on the state of ledger 66173510. A later run captures
+Measured on 25 December 2026, on the state of ledger 66174160. A later run captures
 later state, and its counts can differ.
 
 | | |
@@ -33,6 +33,34 @@ The field was empty in every one. Voting weights did not change.
 `vote` also takes one more argument in version 5, for a comment. A call made
 the version 4 way fails, and the test checks that too.
 
+## A vote open during the upgrade
+
+Version 5 adds early execution. A maintainer can execute a proposal before its end,
+"[once the project's finality threshold of its maintainers voted on it](https://github.com/Consulting-Manao/tansu/blob/73e6fea598b312a7553de0e211ec656c6914f39f/website/docs/developers/governance.mdx#L105-L112)". The
+rule is checked when `execute` is called, so it also applies to a vote opened on
+version 4.
+
+The test opens such a vote in `stellarpgq4`, the project of a finished round, which has
+two maintainers and a threshold of 66%. One maintainer proposes it, which casts an
+automatic abstain ballot of weight 0. The other approves it with its mainnet weight,
+5,000,000. No other member votes.
+
+| The same `execute` call, 6 days before the end of the vote | Answer |
+| --- | --- |
+| Version 4, just before the upgrade | error 401, `ProposalVotingTime` |
+| Version 5, just after it | executed, `Approved` |
+| A member tries to vote after that | error 402, `ProposalActive` |
+
+The same page says that "executing ends the vote for everyone who has not voted".
+The other vote of the test has only members' ballots. Version 5 refuses to execute it
+early, and executes it after its end.
+
+For comparison, the execution delay is fixed when a vote opens:
+"[Proposals keep the execution delay they had when they were created](https://github.com/Consulting-Manao/tansu/blob/73e6fea598b312a7553de0e211ec656c6914f39f/docs/operations.md?plain=1#L328)".
+For an upgrade, the release steps ask for
+"[no active proposal that the new code could not finish](https://github.com/Consulting-Manao/tansu/blob/73e6fea598b312a7553de0e211ec656c6914f39f/docs/operations.md?plain=1#L180)". The documents at
+this commit do not mention early execution of votes opened before the upgrade.
+
 ## Run it
 
 You need Rust through [rustup](https://rustup.rs), `make`, and the
@@ -48,12 +76,14 @@ several minutes: it took about five here. If it keeps failing, set `MAINNET_RPC_
 to another RPC. The run ends with:
 
 ```text
-Mainnet state of ledger 66173510
+Mainnet state of ledger 66174160
 Opened votes 24 and 25 on version 4
+Vote 25 on version 4, 6 days before its end: Err("Contract(401)")
 Read 11 projects and 27 votes
 Upgraded to version 5: 241 reads compared, 31 changed, 0 of them unexpected
-Vote 24 executed after its end, ballots cast: 2, result: Ok("Approved")
-Vote 25 executed after its end, ballots cast: 1, result: Ok("Approved")
+Vote 25 on version 5, 6 days before its end: Ok("Approved")
+A member votes on it after that: Contract(402)
+Vote 24 on version 5, after its end: Ok("Approved")
 ```
 
 `make rehearse` repeats the test on the last capture, without network.
